@@ -364,7 +364,10 @@ struct DroneEngine {
     Voice voice[2];
     Reverb rev;
     float masterPrev, power;
-    float inChoirPrev, inRevPrev; // audio from outside: its gains at the end of the last block
+#ifdef DRONE_INPUT
+    Reverb inRev;          // audio from outside (a voice, a flute): a reverb of its own
+    float inWet, inDecay;  // its wet / dry and decay, as they glide
+#endif
     float dcX[2], dcY[2], limEnv;
     float peak;
 };
@@ -695,16 +698,26 @@ static int pre_size(float sr) { return (int)(PRE_S * sr) + 1; }
 static int ch_size(float sr) { return (int)(CH_MAX_S * sr) + 4; }
 static int sh_size(float sr) { return (int)(SH_BUF_S * sr) + 4; }
 
-static size_t audio_bytes(float sr)
+static size_t reverb_bytes(float sr)
 {
     size_t n = 0;
-    n += 2 * 2 * align8(sizeof(float) * (size_t)ch_size(sr));
     for (int i = 0; i < RV_N; i++) n += align8(sizeof(float) * (size_t)rv_line_size(i, sr));
     for (int c = 0; c < 2; c++) {
         for (int a = 0; a < 4; a++) n += align8(sizeof(float) * (size_t)ap_size(c, a, sr));
         n += align8(sizeof(float) * (size_t)pre_size(sr));
     }
     n += align8(sizeof(float) * (size_t)sh_size(sr));
+    return n;
+}
+
+static size_t audio_bytes(float sr)
+{
+    size_t n = 0;
+    n += 2 * 2 * align8(sizeof(float) * (size_t)ch_size(sr));
+    n += reverb_bytes(sr);
+#ifdef DRONE_INPUT
+    n += reverb_bytes(sr);
+#endif
     return n;
 }
 
@@ -735,6 +748,8 @@ static void osc_init(Osc *o, uint32_t seed)
 }
 
 // Carves the rate-dependent buffers and resets all audio state.
+static void reverb_init(Reverb *r, Arena *a, float sr);
+
 static void init_audio(DroneEngine *e, float sr)
 {
     e->sr = sr;
@@ -783,20 +798,27 @@ static void init_audio(DroneEngine *e, float sr)
         ch->dPrev[2] = 0.017f * sr;
     }
 
-    Reverb *r = &e->rev;
+    reverb_init(&e->rev, &a, sr);
+#ifdef DRONE_INPUT
+    reverb_init(&e->inRev, &a, sr);
+#endif
+}
+
+static void reverb_init(Reverb *r, Arena *a, float sr)
+{
     memset(r, 0, sizeof(Reverb));
     for (int i = 0; i < RV_N; i++) {
         r->size[i] = rv_line_size(i, sr);
-        r->buf[i] = (float *)arena_take(&a, sizeof(float) * (size_t)r->size[i]);
+        r->buf[i] = (float *)arena_take(a, sizeof(float) * (size_t)r->size[i]);
         r->len[i] = RV_LEN[i] * sr;
     }
     r->preLen = pre_size(sr);
     for (int c = 0; c < 2; c++) {
         for (int k = 0; k < 4; k++) {
             r->apLen[c][k] = ap_size(c, k, sr);
-            r->ap[c][k] = (float *)arena_take(&a, sizeof(float) * (size_t)r->apLen[c][k]);
+            r->ap[c][k] = (float *)arena_take(a, sizeof(float) * (size_t)r->apLen[c][k]);
         }
-        r->pre[c] = (float *)arena_take(&a, sizeof(float) * (size_t)r->preLen);
+        r->pre[c] = (float *)arena_take(a, sizeof(float) * (size_t)r->preLen);
     }
     for (int i = 0; i < 4; i++) {
         r->modPh[i] = 1.3f * (float)i;
@@ -806,7 +828,7 @@ static void init_audio(DroneEngine *e, float sr)
     r->damp = 1.0f - D_EXP(-TWO_PI_F * 5500.0f / sr);
     r->outGain = 0.1f;
     r->shSize = sh_size(sr);
-    r->sh = (float *)arena_take(&a, sizeof(float) * (size_t)r->shSize);
+    r->sh = (float *)arena_take(a, sizeof(float) * (size_t)r->shSize);
     r->shWin = SH_WIN_S * sr;
     r->shInc = 1.0f / r->shWin;
 }
@@ -1223,9 +1245,7 @@ static Osc *free_ghost(Voice *v)
     return 0;
 }
 
-// xl / xr: audio from outside sung into this voice's singers (0: none), its gain moving from g0 to g1 over the block
-static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, float *outL, float *outR,
-                         const float *xl, const float *xr, float g0, float g1)
+static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, float *outL, float *outR)
 {
     const int base = DP_VOICE_BASE + vi * DV_COUNT;
     const float *S = e->sm + base;
@@ -1495,15 +1515,6 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         }
         float a = g->g0 * smooth3(g->env) * v->norm * (v->choir ? g->bmul : 1.0f); // (the breath it had)
         osc_render(v, g, fpg, a * g->panL, a * g->panR, bus[0], bus[1], n, invN);
-    }
-    // audio from outside (a voice, a flute) joins the singers: through the vowel bank and all that follows
-    if (xl && (g0 > 0.0f || g1 > 0.0f)) {
-        float g = g0, gs = (g1 - g0) * invN;
-        for (int s = 0; s < n; s++) {
-            bus[0][s] += xl[s] * g;
-            bus[1][s] += xr[s] * g;
-            g += gs;
-        }
     }
 
     // ---- vowel bank -------------------------------------------------------
@@ -1800,14 +1811,24 @@ int drone_migrate(const float *in, int n, float *out, int mods)
 
 void drone_render(DroneEngine *e, float *left, float *right, int frames)
 {
-    drone_render_input(e, 0, 0, 0.0f, 0.0f, left, right, frames);
+    drone_render_input(e, 0, 0, 0.0f, 0.0f, 0.0f, left, right, frames);
 }
 
-void drone_render_input(DroneEngine *e, const float *inL, const float *inR, float toChoir, float toReverb, float *left,
-                        float *right, int frames)
+void drone_render_input(DroneEngine *e, const float *inL, const float *inR, float wet, float decay, float shimmer,
+                        float *left, float *right, int frames)
 {
+#ifdef DRONE_INPUT
     if (!inR) inR = inL;
-    if (!inL) toChoir = toReverb = 0.0f;
+    wet = clampf(wet, 0.0f, 1.0f);
+    decay = clampf(decay, 0.0f, 1.0f);
+    shimmer = clampf(shimmer, 0.0f, 1.0f);
+#else
+    (void)inL; // (built without the input's reverb: the input is ignored)
+    (void)inR;
+    (void)wet;
+    (void)decay;
+    (void)shimmer;
+#endif
 #if defined(__aarch64__)
     uint64_t fpcr;
     __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
@@ -1831,27 +1852,37 @@ void drone_render_input(DroneEngine *e, const float *inL, const float *inR, floa
         float ml[CTRL], mr[CTRL], wl[CTRL], wr[CTRL];
         memset(ml, 0, sizeof(ml));
         memset(mr, 0, sizeof(mr));
-        // the input's gains move to their new values over the block (no clicks)
-        float c0 = e->inChoirPrev, c1 = e->inChoirPrev + (toChoir - e->inChoirPrev) * (float)n / (float)frames;
-        float r0 = e->inRevPrev, r1 = e->inRevPrev + (toReverb - e->inRevPrev) * (float)n / (float)frames;
-        e->inChoirPrev = c1;
-        e->inRevPrev = r1;
-        const float *xl = inL ? inL + done : 0, *xr = inR ? inR + done : 0;
-        voice_render(e, &e->voice[0], 0, n, dt, ml, mr, 0, 0, 0.0f, 0.0f);
-        voice_render(e, &e->voice[1], 1, n, dt, ml, mr, xl, xr, c0, c1);
+        voice_render(e, &e->voice[0], 0, n, dt, ml, mr);
+        voice_render(e, &e->voice[1], 1, n, dt, ml, mr);
 
         reverb_tick(&e->rev, e->sm[DP_REV_DECAY], sr);
-        if (xl && (r0 > 0.0f || r1 > 0.0f)) {
-            float rl[CTRL], rr[CTRL], g = r0, gs = (r1 - r0) / (float)n;
+        reverb_process(&e->rev, ml, mr, wl, wr, n, e->sm[DP_SHIMMER]);
+
+        // audio from outside: through a reverb of its own, wet / dry, beside the drone (not through it, and
+        // not switched off with it); only the limiter is shared
+        float xL[CTRL], xR[CTRL];
+        int hasIn = 0;
+#ifdef DRONE_INPUT
+        if (inL) {
+            float c = 1.0f - D_EXP(-dt / 0.03f);
+            float w0 = e->inWet;
+            e->inWet += (wet - e->inWet) * c;
+            e->inDecay += (decay - e->inDecay) * c;
+            float il[CTRL], ir[CTRL];
+            reverb_tick(&e->inRev, e->inDecay, sr);
+            reverb_process(&e->inRev, inL + done, inR + done, il, ir, n, shimmer);
+            float d0 = D_COS(w0 * 0.5f * PI_F), d1 = D_COS(e->inWet * 0.5f * PI_F);
+            float g0 = D_SIN(w0 * 0.5f * PI_F) * 2.6f, g1 = D_SIN(e->inWet * 0.5f * PI_F) * 2.6f; // (a voice is no drone: its reverb louder)
+            float ds = (d1 - d0) / (float)n, gs = (g1 - g0) / (float)n;
             for (int s = 0; s < n; s++) {
-                rl[s] = ml[s] + xl[s] * g;
-                rr[s] = mr[s] + xr[s] * g;
-                g += gs;
+                xL[s] = inL[done + s] * d0 + il[s] * g0;
+                xR[s] = inR[done + s] * d0 + ir[s] * g0;
+                d0 += ds;
+                g0 += gs;
             }
-            reverb_process(&e->rev, rl, rr, wl, wr, n, e->sm[DP_SHIMMER]);
-        } else {
-            reverb_process(&e->rev, ml, mr, wl, wr, n, e->sm[DP_SHIMMER]);
+            hasIn = 1;
         }
+#endif
 
         float rv = e->sm[DP_REVERB];
         float dryG = D_COS(rv * 0.4f * PI_F), wetG = D_SIN(rv * 0.5f * PI_F) * 1.3f;
@@ -1875,6 +1906,10 @@ void drone_render_input(DroneEngine *e, const float *inL, const float *inR, floa
             float x[2];
             x[0] = (ml[s] * dryG + wl[s] * wetG) * m;
             x[1] = (mr[s] * dryG + wr[s] * wetG) * m;
+            if (hasIn) {
+                x[0] += xL[s];
+                x[1] += xR[s];
+            }
             m += mStep;
             for (int c = 0; c < 2; c++) {
                 float y = x[c] - e->dcX[c] + dcR * e->dcY[c];

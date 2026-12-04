@@ -7,7 +7,7 @@
  *
  *   - the 480 x 320 screen: the choir as you hear it (every singer a dot: where it stands in the stereo field, the note
  *     it sings, its breath), the vowel spectrum, the stereo field, the breaths over time; and a 960 x 540 stage
- *   - IN 1 / IN 2: a voice or a flute sung into the choir's vowel bank and its shimmer reverb (K4 IN)
+ *   - IN 1 / IN 2: a voice or a flute through a shimmer reverb of its own, wet / dry, beside the drone (K4 IN)
  *   - the song position: the chord sequencer follows the DAW (or a MIDI clock) – tempo, bar and loop
  *   - the memory: up to 24 singers a chord tone (the FM-1 has room for 6)
  *   - the pads: the sequencer's eight steps, and eight sounds
@@ -37,10 +37,10 @@ _Static_assert(DP_VOICE_BASE == 48, "the parameter ids below follow the engine's
 _Static_assert(DV_COUNT == 21, "the voice parameter ids below follow the engine's order");
 
 /* the VIBE's own parameters, after the engine's */
-enum { X_IN_GAIN, X_IN_CHOIR, X_IN_REVERB, X_IN_DRY, X_SINGERS, X_SYNC, X_COUNT };
+enum { X_IN_GAIN, X_IN_MIX, X_IN_DECAY, X_IN_SHIMMER, X_SINGERS, X_SYNC, X_COUNT };
 #define NPARAM (DP_COUNT + X_COUNT)
 #define XP(x) (DP_COUNT + (x))
-static const float X_DEF[X_COUNT] = {1.0f, 0.7f, 0.35f, 0.0f, 12.0f, 1.0f};
+static const float X_DEF[X_COUNT] = {1.0f, 0.4f, 0.45f, 0.0f, 12.0f, 1.0f};
 
 /* ------------------------------------------------------------------------------------------------- engine --- */
 static uint64_t mem[(2u << 20) / 8u];
@@ -151,8 +151,8 @@ static const char *const V_NAME[DV_COUNT] = {"Chord", "Octave", "Spread", "Flutt
                                              "Detune", "LPF", "Resonance", "Drive", "Volume", "Chorus", "Vowel on",
                                              "Vowel 1", "Vowel 2", "Vowel mix", "Vowel res", "Lows", "Stereo",
                                              "Follow"};
-static const char *const X_ID[X_COUNT] = {"in_gain", "in_choir", "in_reverb", "in_dry", "singers", "sync"};
-static const char *const X_NAME[X_COUNT] = {"Input gain", "Input to choir", "Input to reverb", "Input dry",
+static const char *const X_ID[X_COUNT] = {"in_gain", "in_mix", "in_decay", "in_shimmer", "singers", "sync"};
+static const char *const X_NAME[X_COUNT] = {"Input gain", "Input wet / dry", "Input decay", "Input shimmer",
                                             "Singers", "Follow the song"};
 
 static char vid[2][DV_COUNT][16], vname[2][DV_COUNT][20];
@@ -166,7 +166,7 @@ static int dv_of(int id) { return id >= DP_VOICE_BASE && id < DP_COUNT ? (id - D
 static const char *label(int id)
 {
     if (id >= DP_COUNT) {
-        static const char *const XL[X_COUNT] = {"GAIN", "TO CHOIR", "TO REVERB", "DRY", "SINGERS", "SYNC"};
+        static const char *const XL[X_COUNT] = {"GAIN", "WET / DRY", "DECAY", "SHIMMER", "SINGERS", "SYNC"};
         return XL[id - DP_COUNT];
     }
     switch (dv_of(id)) {
@@ -254,6 +254,7 @@ static void value_text(int id, float v, char *b)
     if (id >= DP_COUNT) {
         switch (id - DP_COUNT) {
         case X_IN_GAIN: tcpy(b, "x", 4); tfix(v, 2, b + 1); return;
+        case X_IN_DECAY: tint(ival(2.0f * vd_pow(20.0f, v)), b); tcat(b, " s"); return;
         case X_SINGERS: tint(i, b); return;
         case X_SYNC: tcpy(b, i ? "ON" : "OFF", 8); return;
         default: pct(v, b); return;
@@ -424,10 +425,10 @@ static void params_declare(void)
         const char *const *c = choices_of(id, &n);
         if (c) vibe_editor_control(id, n == 2 ? VIBE_CTL_TOGGLE : VIBE_CTL_MENU);
     }
-    vibe_param_help(XP(X_IN_CHOIR), "How much of IN 1 / IN 2 is sung into the choir: through voice B's vowel bank, "
-                                    "filter and chorus.");
-    vibe_param_help(XP(X_IN_REVERB), "How much of the input goes into the shimmer reverb.");
-    vibe_param_help(XP(X_IN_DRY), "The input itself on the output, as it comes in (0 when you hear it elsewhere).");
+    vibe_param_help(XP(X_IN_GAIN), "IN 1 / IN 2 before their reverb.");
+    vibe_param_help(XP(X_IN_MIX), "The input's own reverb: 0 = only the input as it comes in, 100 = only its reverb.");
+    vibe_param_help(XP(X_IN_DECAY), "How long the input's reverb rings, 2 to 40 seconds.");
+    vibe_param_help(XP(X_IN_SHIMMER), "The input's reverb an octave up, fed back into itself.");
     vibe_param_help(XP(X_SINGERS), "Singers a chord tone, up to 24: SWARM / CHOIR fade them in up to this many.");
     vibe_param_help(XP(X_SYNC), "The chord sequencer follows the song position: the DAW's or a MIDI clock's.");
 }
@@ -493,7 +494,8 @@ typedef struct {
     uint16_t count, used;
     patch_t slot[NUSER];
 } user_t;
-#define STATE_MAGIC 0x49535653u /* "ISVS" */
+#define STATE_MAGIC 0x49535632u /* "ISV2" (1.1: the input's own reverb) */
+#define STATE_MAGIC_1 0x49535653u /* "ISVS" (1.0: the input into the choir) */
 typedef struct {
     uint32_t magic;
     uint16_t count, nx;
@@ -606,11 +608,12 @@ static void state_load(void)
     if (n != (int)sizeof user || user.magic != USER_MAGIC || user.count != DP_COUNT) memset(&user, 0, sizeof user);
     for (int k = 0; k < X_COUNT; k++) X[k] = X_DEF[k];
     n = vibe_store_read("state.bin", &st, sizeof st);
-    if (n == (int)sizeof st && st.magic == STATE_MAGIC && st.count == DP_COUNT && st.nx == X_COUNT) {
+    if (n == (int)sizeof st && (st.magic == STATE_MAGIC || st.magic == STATE_MAGIC_1) && st.count == DP_COUNT &&
+        st.nx == X_COUNT) {
         take_values(st.v, st.m);
         P[DP_POWER] = st.v[DP_POWER];
-        for (int k = 0; k < X_COUNT; k++) X[k] = st.x[k];
-        X[X_IN_DRY] = 0.0f;   /* (the input on the output never comes back by itself: a microphone could howl) */
+        if (st.magic == STATE_MAGIC) for (int k = 0; k < X_COUNT; k++) X[k] = st.x[k];
+        else { X[X_SINGERS] = st.x[X_SINGERS]; X[X_SYNC] = st.x[X_SYNC]; }
         cur_preset = st.preset;
         tcpy(cur_name, st.name, NAME_LEN);
         ui_page_saved = st.page;
@@ -693,9 +696,9 @@ static const page_t PAGES[NPAGES] = {
       {"ROUTES", {K_RLFO, K_RDEST, K_RAMT, DP_SPEED}}},
      {A_TAB0, A_TAB1, A_TAB2, A_TAB3, A_CLEAR, A_POWER}},
     {"INPUT", "IN", 2,
-     {{"IN 1 MONO", {XP(X_IN_GAIN), XP(X_IN_CHOIR), XP(X_IN_REVERB), XP(X_IN_DRY)}},
-      {"IN 1+2 STEREO", {XP(X_IN_GAIN), XP(X_IN_CHOIR), XP(X_IN_REVERB), XP(X_IN_DRY)}}},
-     {A_INPUT, A_INMODE, A_TAB0, A_TAB1, A_VOWEL, A_POWER}},
+     {{"IN 1 MONO", {XP(X_IN_GAIN), XP(X_IN_MIX), XP(X_IN_DECAY), XP(X_IN_SHIMMER)}},
+      {"IN 1+2 STEREO", {XP(X_IN_GAIN), XP(X_IN_MIX), XP(X_IN_DECAY), XP(X_IN_SHIMMER)}}},
+     {A_INPUT, A_INMODE, A_TAB0, A_TAB1, A_SAVE, A_POWER}},
     {"FX", "FX", 4,
      {{"REVERB", {DP_REVERB, DP_REV_DECAY, DP_SHIMMER, DP_WIDTH}},
       {"FIELD", {VA(DV_STEREO), VB(DV_STEREO), VA(DV_CHORUS), VB(DV_CHORUS)}},
@@ -802,7 +805,7 @@ static void input_on(void)
     vibe_input_mode(1, inmode);
     vibe_input_link(in_link);
     vibe_request(VIBE_REQ_AUDIO_INPUT);
-    toast("INPUT ON – SING OR PLAY INTO IT");
+    toast("INPUT ON – THROUGH ITS OWN REVERB");
 }
 
 static int follow_value(void) { return (P[VA(DV_FOLLOW)] > 0.5f) + 2 * (P[VB(DV_FOLLOW)] > 0.5f); }
@@ -1224,14 +1227,14 @@ void vibe_on_event(const vibe_event *e)
 
 /* ----------------------------------------------------------------------------------------- audio --- */
 static uint32_t morph_done_local;
-static float g_in, g_dry;
+static float g_in;
 static int sc_n;
 static float sc_lo, sc_hi;
 static float xl[VIBE_MAX_BLOCK], xr[VIBE_MAX_BLOCK];
 
 static void audio_block(const float *i1, const float *i2, float *l, float *r, int n)
 {
-    float gin = X[X_IN_GAIN], gdry = X[X_IN_DRY], pk = 0.0f;
+    float gin = X[X_IN_GAIN], pk = 0.0f;
     const float *xi = 0, *xj = 0;
     if (i1) {
         float g = g_in, gs = (gin - g_in) / (float)n;
@@ -1263,16 +1266,7 @@ static void audio_block(const float *i1, const float *i2, float *l, float *r, in
         xj = xr;
     }
     g_in = gin;
-    drone_render_input(E, xi, xj, X[X_IN_CHOIR] * 1.6f, X[X_IN_REVERB] * 0.6f, l, r, n);
-    if (xi && (gdry > 0.0f || g_dry > 0.0f)) {
-        float g = g_dry, gs = (gdry - g_dry) / (float)n;
-        for (int s = 0; s < n; s++) {
-            l[s] = clampf(l[s] + xi[s] * g, -1.0f, 1.0f);
-            r[s] = clampf(r[s] + xj[s] * g, -1.0f, 1.0f);
-            g += gs;
-        }
-    }
-    g_dry = gdry;
+    drone_render_input(E, xi, xj, X[X_IN_MIX], X[X_IN_DECAY], X[X_IN_SHIMMER], l, r, n);
     float fall = (float)n / (SR * 0.4f), lo = 0.0f, ro = 0.0f;
     for (int s = 0; s < n; s++) {
         if (vd_absf(l[s]) > lo) lo = vd_absf(l[s]);
@@ -1716,7 +1710,7 @@ static void draw_input(int x, int y, int w, int h)
         vg_text("THE INPUT IS OFF", x + w / 2, y + 22, VG_BIG, K_IN, VG_CENTER);
         vg_text("F1 IN ON switches on IN 1 / IN 2 (in the browser: the microphone).", x + w / 2, y + 60, VG_SMALL,
                 K_GRAY, VG_CENTER);
-        vg_text("Sing or play the flute into it: the choir's vowels shape it, the reverb carries it.", x + w / 2,
+        vg_text("Sing or play the flute: it goes through a shimmer reverb of its own, beside the drone.", x + w / 2,
                 y + 78, VG_SMALL, K_GRAY, VG_CENTER);
         return;
     }
@@ -1736,13 +1730,15 @@ static void draw_input(int x, int y, int w, int h)
     vg_rect(x + w - 26, y + 6 + mh - (int)(lv * mh), 14, (int)(lv * mh), lv > 0.9f ? 0xF04640 : K_IN);
     char t[80] = "IN 1", pn[12];
     if (in_link) tcat(t, " + IN 2");
-    tcat(t, "   >   CHOIR ");
-    pct(X[X_IN_CHOIR], pn);
+    tcat(t, "   >   GAIN ");
+    value_text(XP(X_IN_GAIN), X[X_IN_GAIN], pn);
     tcat(t, pn);
-    tcat(t, "%   >   REVERB ");
-    pct(X[X_IN_REVERB], pn);
+    tcat(t, "   >   REVERB ");
+    pct(X[X_IN_MIX], pn);
     tcat(t, pn);
-    tcat(t, "%");
+    tcat(t, "% WET, ");
+    value_text(XP(X_IN_DECAY), X[X_IN_DECAY], pn);
+    tcat(t, pn);
     vg_text(t, x + 8, y + h - 20, VG_SMALL, K_GRAY, VG_LEFT);
 }
 

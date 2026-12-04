@@ -150,10 +150,12 @@ void drone_morph(DroneEngine *e, const float *values, const float *mods, float s
 
 // Renders frames of stereo audio (any frame count).
 void drone_render(DroneEngine *e, float *left, float *right, int frames);
-// The same, with audio from outside (a voice, a flute; mono: inR 0) sung into voice B's singers - through its vowel
-// bank, filter and chorus - at gain toChoir, and sent to the reverb at toReverb. The gains glide over the block.
-void drone_render_input(DroneEngine *e, const float *inL, const float *inR, float toChoir, float toReverb, float *left,
-                        float *right, int frames);
+// The same, with audio from outside (a voice, a flute; mono: inR 0) beside the drone: through a reverb of its own
+// (decay 0..1 as DP_REV_DECAY, shimmer 0..1), wet 0 = only the input as it comes, 1 = only its reverb. It is not
+// switched off with the drone (POWER) and shares only the limiter. Only an engine built with DRONE_INPUT has that
+// reverb (its memory too); without it the input is ignored.
+void drone_render_input(DroneEngine *e, const float *inL, const float *inR, float wet, float decay, float shimmer,
+                        float *left, float *right, int frames);
 
 // --- UI helpers -------------------------------------------------------------
 

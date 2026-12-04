@@ -1,8 +1,8 @@
 # Ison for VIBE FM
 
 **A drone choir to sing or play over, as a native Vibe:** voice A is a slow swarm of detuned wavetable oscillators,
-voice B a choir sung through a vowel filter, its singers breathing each on their own. Sing or play the flute into
-IN 1 / IN 2 and the choir's vowels and its shimmer reverb carry you.
+voice B a choir sung through a vowel filter, its singers breathing each on their own. Sing or play the flute
+through IN 1 / IN 2: it gets a shimmer reverb of its own, beside the drone.
 
 ![Ison on the VIBE's display](docs/img/vibe-play.png)
 
@@ -18,7 +18,7 @@ the VIBE around it.
 |---|---|
 | **The 480 × 320 screen** | the choir as you hear it: every singer a dot – across, where it stands in the stereo field; up, the note it sings; it fades as it runs out of breath and is a ring while it breathes in. The vowel bank's spectrum, the stereo field seen from above, the breaths over time, the LFOs and the chord sequence. |
 | **The stage** | a 960 × 540 picture for the plugin and the Playground: the choir, the vowels and the field, big. |
-| **IN 1 / IN 2** | a voice or a flute sung into voice B's vowel bank (its filter and chorus too) and sent to the shimmer reverb – mono or as a stereo pair, LINE, MIC or HI-Z. |
+| **IN 1 / IN 2** | a voice or a flute through a shimmer reverb of its own (GAIN, WET / DRY, DECAY, SHIMMER), beside the drone – not through it, and not switched off with it. Mono or as a stereo pair, LINE, MIC or HI-Z. |
 | **The song position** | the chord sequencer follows the DAW (or a MIDI clock on the VIBE and in the browser): tempo, bar and loop. |
 | **More memory** | up to 24 singers a chord tone – the FM-1 has room for 6. |
 | **The pads** | pads 1–8 play the chord sequence from that step, pads 9–16 are eight sounds. |
@@ -51,7 +51,11 @@ The pages:
 - **SOUND**: PITCH, OSC, FILTER, SPACE of voice A or B.
 - **VOWEL**: the choir's two vowels and the mix between them, its size and air, its breathing, and SINGERS (up to 24).
 - **LFO**: three LFOs and ROUTES – any LFO moves any of 41 destinations.
-- **IN**: F1 switches the input on (the browser asks for the microphone); GAIN, TO CHOIR, TO REVERB, DRY.
+- **IN**: F1 switches the input on (the browser asks for the microphone); GAIN, WET / DRY, DECAY, SHIMMER.
+
+The input's way: IN 1 (+ IN 2) → GAIN → its own reverb (the same shimmer reverb as the drone's, a second one) →
+wet / dry → beside the drone → the shared limiter → OUT. With the input on and WET / DRY below 100 you hear yourself
+dry too: mind the microphone and the speakers.
 - **FX**: REVERB (decay, shimmer, width), FIELD, TUNE (key, scale, A4, just intonation), GLOBAL (glide, motion, volume).
 - **SEQ**: eight steps through the key's degrees (A the step, B its chord), TIME (tempo, beats a step, which voices
   follow); SYNC follows the song.

@@ -1,8 +1,11 @@
 {
   "name": "ISON",
-  "version": "1.0",
+  "version": "1.1",
   "author": "Akashic Trance Machines",
-  "description": "A drone choir: a slow swarm and a vowel choir whose singers breathe – sing or play into it through IN 1 / IN 2",
+  "description": "A drone choir: a slow swarm and a vowel choir whose singers breathe – sing or play the flute through IN 1 / IN 2 into a reverb of its own",
   "license": "MPL-2.0",
-  "stage": {"w": 960, "h": 540}
+  "stage": {
+    "w": 960,
+    "h": 540
+  }
 }
