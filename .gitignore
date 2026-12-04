@@ -1,0 +1,4 @@
+.sdk/
+.zig/
+dist/
+.DS_Store

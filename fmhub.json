@@ -1,0 +1,9 @@
+{
+  "what": "A drone choir for VIBE FM: a slow swarm and a vowel choir whose singers breathe, up to 24 a tone. Sing or play the flute into IN 1 / IN 2 and the choir's vowels and shimmer reverb carry it; the chord sequencer follows your DAW. The 480 x 320 screen shows every singer.",
+  "author": "Akashic Trance Machines",
+  "kinds": ["synth"],
+  "play": "https://play.thefirmwarehub.com/",
+  "image": "docs/img/vibe-card.png",
+  "color": "#61D6DB",
+  "sounds": "none"
+}
